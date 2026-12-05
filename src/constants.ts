@@ -1,7 +1,7 @@
 declare const __FCSWEEP_VERSION__: string | undefined;
 
 export const VERSION: string =
-  typeof __FCSWEEP_VERSION__ !== 'undefined' ? __FCSWEEP_VERSION__ : '0.1.0';
+  typeof __FCSWEEP_VERSION__ !== 'undefined' ? __FCSWEEP_VERSION__ : '0.1.1';
 
 export const EXIT_CODES = {
   OK: 0,

@@ -24,6 +24,87 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+/** Every hardening setting, in the order they are applied. */
+export const HARDEN_SETTING_IDS = [
+  'defender_realtime',
+  'defender_pua',
+  'defender_cloud',
+  'defender_asr',
+  'smartscreen',
+  'windows_update',
+  'show_file_extensions',
+  'tamper_protection',
+  'pending_updates',
+] as const;
+
+export type HardenSettingId = (typeof HARDEN_SETTING_IDS)[number];
+
+/** Read and reported, never changed: a script cannot set these. */
+export const REPORT_ONLY_SETTING_IDS: ReadonlySet<string> = new Set(['tamper_protection', 'pending_updates']);
+
+/** `--settings a,b` -> known ids, in the given order, without duplicates. Throws on an unknown id. */
+export function parseHardenSettingIds(raw: string): HardenSettingId[] {
+  const ids = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.length === 0) throw new Error('--settings needs at least one setting id');
+  const known = new Set<string>(HARDEN_SETTING_IDS);
+  const unknown = ids.filter((id) => !known.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown hardening setting: ${unknown.join(', ')}. Known settings: ${HARDEN_SETTING_IDS.join(', ')}`);
+  }
+  return [...new Set(ids)] as HardenSettingId[];
+}
+
+/**
+ * The record that a revert of a setting would use: the newest record with
+ * status 'applied', in any session. It holds the value the setting had before
+ * FoFo Care Sweep first changed it. Re-applying a setting moves this record
+ * forward (the old one becomes 'superseded') and keeps its prior value, so
+ * there is at most one per setting.
+ */
+export interface ActiveHardenRecord {
+  sessionId: string;
+  sessionDir: string;
+  record: HardenSettingRecord;
+}
+
+function readHardenManifest(sessionDir: string): HardenManifest | null {
+  const manifestPath = path.join(sessionDir, 'harden-manifest.json');
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    const manifest = readJsonFile<HardenManifest>(manifestPath);
+    return Array.isArray(manifest?.settings) ? manifest : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sessions newest first, as listSessions returns them. */
+export function findActiveHardenRecords(sessions: Array<{ id: string; dir: string }>): Map<string, ActiveHardenRecord> {
+  const active = new Map<string, ActiveHardenRecord>();
+  for (const session of sessions) {
+    const manifest = readHardenManifest(session.dir);
+    if (!manifest) continue;
+    for (const record of manifest.settings) {
+      if (record.status === 'applied' && !active.has(record.id)) {
+        active.set(record.id, { sessionId: session.id, sessionDir: session.dir, record });
+      }
+    }
+  }
+  return active;
+}
+
+function updateRecordInManifest(sessionDir: string, id: string, change: Partial<HardenSettingRecord>): void {
+  const manifest = readHardenManifest(sessionDir);
+  if (!manifest) return;
+  const record = manifest.settings.find((s) => s.id === id && s.status === 'applied');
+  if (!record) return;
+  Object.assign(record, change);
+  writeJsonAtomic(path.join(sessionDir, 'harden-manifest.json'), manifest);
+}
+
 export function createWindowsHardenBackend(): HardenBackend {
   return {
     async applyDefenderRealtime(): Promise<HardenSettingRecord> {
@@ -502,28 +583,61 @@ export async function runHardenApply(params: {
   preflight?: PreflightResult | null;
   bus: EventBus;
   backend?: HardenBackend;
+  /** Apply only these settings (--settings). Default: all of them. */
+  only?: readonly HardenSettingId[];
+  /** Active records in every session (findActiveHardenRecords). Default: this session's only. */
+  active?: Map<string, ActiveHardenRecord>;
 }): Promise<{ manifest: HardenManifest; failedCount: number }> {
   const { sessionId, sessionDir, preflight, bus } = params;
   const backend = params.backend ?? createWindowsHardenBackend();
+  const wanted = (id: string): boolean => !params.only || params.only.includes(id as HardenSettingId);
+  const active = params.active ?? findActiveHardenRecords([{ id: sessionId, dir: sessionDir }]);
 
   const thirdPartyAvs = (preflight?.av_products ?? [])
     .filter((a) => a.enabled && !/windows defender|microsoft defender/i.test(a.display_name))
     .map((a) => a.display_name);
   const skipDefender = thirdPartyAvs.length > 0;
 
-  const settings: HardenSettingRecord[] = [];
+  // Records from earlier runs in this session are kept, so a setting applied
+  // on its own earlier can still be reverted.
   const manifestPath = path.join(sessionDir, 'harden-manifest.json');
+  const existing = readHardenManifest(sessionDir);
+  const settings: HardenSettingRecord[] = existing ? [...existing.settings] : [];
 
   const manifest: HardenManifest = {
     session_id: sessionId,
     applied_at: nowIso(),
-    reverted_at: null,
+    reverted_at: existing?.reverted_at ?? null,
     third_party_av_detected: skipDefender,
     av_names: thirdPartyAvs,
     settings,
   };
 
+  const keep = (rec: HardenSettingRecord): void => {
+    const index = settings.findIndex((s) => s.id === rec.id);
+    const here = index >= 0 ? settings[index] : undefined;
+    const current = active.get(rec.id);
+    if (rec.status === 'applied') {
+      // Revert goes back to the value before Sweep first changed it, not to
+      // the already-hardened value this run found.
+      if (current) rec.prior_value = current.record.prior_value;
+      if (current && current.sessionDir !== sessionDir) {
+        updateRecordInManifest(current.sessionDir, rec.id, {
+          status: 'superseded',
+          message: `Superseded by session ${sessionId}`,
+        });
+      }
+      active.set(rec.id, { sessionId, sessionDir, record: rec });
+    } else if (here?.status === 'applied') {
+      // A skip or failure now must not drop what a revert needs.
+      return;
+    }
+    if (index >= 0) settings[index] = rec;
+    else settings.push(rec);
+  };
+
   const runSetting = async (id: string, name: string, fn: () => Promise<HardenSettingRecord>) => {
+    if (!wanted(id)) return;
     bus.emit('action_start', { action: `harden:${id}`, name });
     let rec: HardenSettingRecord;
     try {
@@ -539,7 +653,7 @@ export async function runHardenApply(params: {
         timestamp: nowIso(),
       };
     }
-    settings.push(rec);
+    keep(rec);
     // Persist incrementally so every applied setting can always be reverted
     writeJsonAtomic(manifestPath, manifest);
     bus.emit('action_done', {
@@ -560,6 +674,7 @@ export async function runHardenApply(params: {
       ['defender_cloud', 'Cloud-Delivered Protection & Safe Sample Submission'],
       ['defender_asr', 'Attack Surface Reduction (ASR) Rules'],
     ]) {
+      if (!wanted(id)) continue;
       const rec: HardenSettingRecord = {
         id,
         name,
@@ -569,7 +684,8 @@ export async function runHardenApply(params: {
         message: reason,
         timestamp: nowIso(),
       };
-      settings.push(rec);
+      keep(rec);
+      bus.emit('action_done', { action: `harden:${id}`, name, status: 'skipped', message: reason });
       bus.info(`[SKIPPED] ${name}: ${reason}`);
     }
     writeJsonAtomic(manifestPath, manifest);
@@ -586,7 +702,7 @@ export async function runHardenApply(params: {
   await runSetting('tamper_protection', 'Tamper Protection (Report Only)', () => backend.checkTamperProtection());
   await runSetting('pending_updates', 'Pending Windows Updates (Report Only)', () => backend.checkPendingUpdates());
 
-  const failedCount = settings.filter((s) => s.status === 'failed').length;
+  const failedCount = settings.filter((s) => s.status === 'failed' && wanted(s.id)).length;
   return { manifest, failedCount };
 }
 
@@ -631,4 +747,55 @@ export async function runHardenRevert(params: {
   manifest.reverted_at = nowIso();
   writeJsonAtomic(manifestPath, manifest);
   return { manifest, reverted, failed };
+}
+
+/**
+ * Revert only the given settings (--revert --settings). Each is reverted from
+ * its active record, whichever session that is in; a setting Sweep never
+ * changed (or already reverted) is a no-op, reported as 'not_applied'.
+ */
+export async function runHardenRevertSettings(params: {
+  sessions: Array<{ id: string; dir: string }>;
+  only: readonly HardenSettingId[];
+  bus: EventBus;
+  backend?: HardenBackend;
+}): Promise<{ reverted: number; failed: number; notApplied: number }> {
+  const { bus } = params;
+  const backend = params.backend ?? createWindowsHardenBackend();
+  const active = findActiveHardenRecords(params.sessions);
+  let reverted = 0;
+  let failed = 0;
+  let notApplied = 0;
+
+  // Newest-applied-first, as the whole-set revert does
+  const order = [...HARDEN_SETTING_IDS].reverse().filter((id) => params.only.includes(id));
+  for (const id of order) {
+    const found = active.get(id);
+    if (!found) {
+      notApplied++;
+      bus.emit('action_done', {
+        action: `harden_revert:${id}`,
+        status: 'not_applied',
+        message: 'Nothing to revert: FoFo Care Sweep has not changed this setting',
+      });
+      bus.info(`[NOT APPLIED] ${id}: nothing to revert`);
+      continue;
+    }
+    bus.attachSession(found.sessionId, found.sessionDir);
+    const rec = found.record;
+    bus.emit('action_start', { action: `harden_revert:${rec.id}`, name: rec.name });
+    const res = await backend.revertSetting(rec);
+    const status = res.ok ? 'reverted' : 'revert_failed';
+    if (res.ok) reverted++;
+    else failed++;
+    if (res.ok) {
+      updateRecordInManifest(found.sessionDir, rec.id, { status, message: res.message });
+    } else {
+      // Keep it 'applied' so it can be tried again; note the failure.
+      updateRecordInManifest(found.sessionDir, rec.id, { message: `Revert failed: ${res.message}` });
+    }
+    bus.emit('action_done', { action: `harden_revert:${rec.id}`, name: rec.name, status, message: res.message });
+    bus.info(`[${status.toUpperCase()}] ${rec.name}: ${res.message}`);
+  }
+  return { reverted, failed, notApplied };
 }

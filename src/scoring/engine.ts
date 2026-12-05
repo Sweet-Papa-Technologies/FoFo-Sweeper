@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import { classifyPath, getBasenameLower } from '../platform/file-facts.js';
 import { checkProtected, type ProtectedContext } from './protected.js';
+import { buildFindingLabel } from '../output/label.js';
 
 export interface ScoringContext {
   rules: RulesConfig;
@@ -528,6 +529,7 @@ export function scoreItem(item: CollectedItem, seq: number, ctx: ScoringContext)
     proposed_action: proposedAction,
     protected: prot.protected,
     ...(prot.reason ? { protected_reason: prot.reason } : {}),
+    label: buildFindingLabel(item.kind, facts),
     ...(item.remediation_meta ? { remediation_meta: item.remediation_meta } : {}),
   };
 }

@@ -82,6 +82,8 @@ Verify downloads against `SHA256SUMS.txt` attached to each release.
 | `fcsweep verify` | Re-runs collectors and flags any removed item that resurrected (2× triggers stop condition) | No |
 | `fcsweep undo` | Replays `manifest.json` inverses newest-first (whole session or `--item <id>`) | Yes (elevated) |
 | `fcsweep harden` | Enables built-in Windows protections (Defender RTP, PUA, Cloud, 4 ASR rules, SmartScreen, Windows Update, `HideFileExt=0`); `--revert` restores prior values | Yes (elevated) |
+| `fcsweep harden --settings <id,id>` | Applies (or with `--revert`, reverts) only the named settings: `defender_realtime`, `defender_pua`, `defender_cloud`, `defender_asr`, `smartscreen`, `windows_update`, `show_file_extensions` (`tamper_protection` and `pending_updates` are report-only). A revert always restores the value from before Sweep first changed it | Yes (elevated) |
+| `fcsweep harden --status` | Read-only: each setting's current value, the recommended value, whether it matches, and whether a revert record exists | No |
 | `fcsweep defender` | Direct Microsoft Defender control (`--status`, `--update`, `--quick`, `--full`, `--offline`) | Scan only |
 | `fcsweep sessions` | Lists session folders; `--purge` deletes sessions older than 30 days | Purge only |
 
@@ -129,6 +131,9 @@ Verify downloads against `SHA256SUMS.txt` attached to each release.
 
 # 4. Harden built-in Windows protections (all reversible with --revert)
 .\fcsweep.exe harden
+# ...or one setting at a time, and see where each one stands
+.\fcsweep.exe harden --settings smartscreen,show_file_extensions
+.\fcsweep.exe harden --status
 
 # 5. Undo any single item (or the entire session) if legitimate software was affected
 .\fcsweep.exe undo --item f-0010

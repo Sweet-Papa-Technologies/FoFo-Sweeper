@@ -9,6 +9,7 @@ import { runTriageExportCommand, runTriageImportCommand } from './commands/triag
 import { runUndoCommand } from './commands/undo.js';
 import { runVerifyCommand } from './commands/verify.js';
 import { EventBus } from './output/events.js';
+import { parseHardenSettingIds } from './hardening/windows-harden.js';
 import type { ReportFormat } from './output/report-writer.js';
 import type { GlobalOptions } from './types.js';
 
@@ -34,6 +35,7 @@ const VALUE_FLAGS = new Set([
   '--out',
   '--days',
   '--format',
+  '--settings',
 ]);
 
 export function parseArgv(argv: string[]): ParsedCli {
@@ -150,6 +152,7 @@ COMMANDS:
   ✅ verify                  Re-run collectors and flag any removed items that resurrected
   ⏪ undo                    Revert a session (or one item with --item <id>) newest-first
   🔒 harden                  Apply built-in Windows hardening (--revert restores prior values)
+                            --settings <id,id> applies or reverts only those; --status reports each, read-only
   🛡️  defender                Direct Microsoft Defender control (--status, --update, --quick, --full, --offline)
   📁 sessions                List sessions (--purge removes sessions older than 30 days)
 
@@ -165,7 +168,7 @@ GLOBAL FLAGS:
   --rules <path>          Override bundled rules.json scoring weights
   --color / --no-color    Force or disable ANSI colors
   --quiet                 Suppress non-error human output
-  -v, --version           Print version
+  -v, --version           Print version (with --json: {"version":"..."})
   -h, --help              Show this help
 
 EXIT CODES:
@@ -189,7 +192,7 @@ export async function runCli(argv: string[]): Promise<ExitCode> {
   }
 
   if (parsed.showVersion) {
-    process.stdout.write(`fcsweep ${VERSION}\n`);
+    process.stdout.write(parsed.globalOpts.json ? `${JSON.stringify({ version: VERSION })}\n` : `fcsweep ${VERSION}\n`);
     return EXIT_CODES.OK;
   }
 
@@ -269,8 +272,24 @@ export async function runCli(argv: string[]): Promise<ExitCode> {
         return await runUndoCommand(parsed.globalOpts, itemId, bus);
       }
 
-      case 'harden':
-        return await runHardenCommand(parsed.globalOpts, parsed.flags['--revert'] === true, bus);
+      case 'harden': {
+        const settingsRaw = parsed.flags['--settings'];
+        const status = parsed.flags['--status'] === true;
+        const revert = parsed.flags['--revert'] === true;
+        if (status && (revert || settingsRaw !== undefined)) {
+          throw new Error('--status cannot be combined with --revert or --settings');
+        }
+        if (settingsRaw === true) throw new Error('Flag --settings requires a value');
+        return await runHardenCommand(
+          parsed.globalOpts,
+          {
+            revert,
+            status,
+            settings: typeof settingsRaw === 'string' ? parseHardenSettingIds(settingsRaw) : undefined,
+          },
+          bus
+        );
+      }
 
       case 'defender':
         return await runDefenderCommand(

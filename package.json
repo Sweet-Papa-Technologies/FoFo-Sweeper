@@ -1,6 +1,6 @@
 {
   "name": "fcsweep",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "FoFo Care Sweep — standalone deterministic malware, adware, and browser hijack cleanup CLI for Windows 10/11 and macOS",
   "private": true,
   "type": "module",

@@ -269,6 +269,7 @@ export async function runScanCommand(
       signals: f.signals,
       proposed_action: f.proposed_action,
       protected: f.protected,
+      label: f.label,
       facts: f.facts,
     });
   }

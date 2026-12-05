@@ -184,6 +184,8 @@ export interface Finding {
   proposed_action: string;
   protected: boolean;
   protected_reason?: string;
+  /** App-safe short description from kind and measured facts only (v0.1.1; absent in older sessions) */
+  label?: string;
   triage?: TriageApplied;
   remediation_meta?: RemediationMeta;
 }
@@ -317,6 +319,8 @@ export interface PlanItem {
   default_selected: boolean;
   approval_state: 'pending' | 'approved' | 'rejected' | 'skipped' | 'applied' | 'failed' | 'undone';
   proposed_action: string;
+  /** App-safe short description (see Finding.label) */
+  label?: string;
 }
 
 export interface Plan {
@@ -391,7 +395,8 @@ export interface VerifyResult {
 export interface HardenSettingRecord {
   id: string;
   name: string;
-  status: 'applied' | 'skipped' | 'failed' | 'report_only' | 'reverted' | 'revert_failed';
+  /** superseded: re-applied in a later session, whose record now holds the original prior value */
+  status: 'applied' | 'skipped' | 'failed' | 'report_only' | 'reverted' | 'revert_failed' | 'superseded';
   prior_value: unknown;
   new_value: unknown;
   backup_path?: string | null;
@@ -496,6 +501,7 @@ export type NdjsonEventType =
   | 'action_start'
   | 'action_done'
   | 'advisory'
+  | 'setting_status'
   | 'done';
 
 export interface NdjsonEvent {

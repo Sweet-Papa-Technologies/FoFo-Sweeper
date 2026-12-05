@@ -1,4 +1,5 @@
 import type { ActionType, Advisory, Finding, Plan, PlanItem, StopCondition } from '../types.js';
+import { buildFindingLabel } from '../output/label.js';
 
 const VALID_ACTIONS = new Set<ActionType>([
   'kill_process',
@@ -63,6 +64,7 @@ export function buildPlan(params: {
         default_selected: !f.protected && f.tier === 'malicious' && actions.length > 0,
         approval_state: prev ?? 'pending',
         proposed_action: f.proposed_action,
+        label: f.label ?? buildFindingLabel(f.kind, f.facts),
       };
     });
 

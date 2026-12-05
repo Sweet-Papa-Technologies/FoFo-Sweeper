@@ -13,6 +13,7 @@ import {
 } from './actions.js';
 import { parseProposedActions } from './plan.js';
 import { createSystemRestorePoint } from './restore-point.js';
+import { buildFindingLabel } from '../output/label.js';
 
 export interface FixExecutionOptions {
   sessionId: string;
@@ -74,6 +75,7 @@ async function selectInteractiveApprovals(
         tier: f.tier,
         score: f.score,
         location: f.location,
+        label: f.label ?? buildFindingLabel(f.kind, f.facts),
         proposed_action: f.proposed_action,
         default_selected: item.default_selected,
       });
